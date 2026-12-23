@@ -1,0 +1,20 @@
+name: money
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: money
+jobs:
+  paint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 money.py --apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: git push
