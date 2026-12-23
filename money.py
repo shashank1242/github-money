@@ -18,6 +18,7 @@ FIRST_COLUMN = date(2026, 3, 22)     # Sunday where the first MONEY begins
 REPEAT_WEEKS = 40                    # a new MONEY begins this often
 BASE = 60    # contributions in a normal square: high enough that other days look faint
 BOOST = 84   # contributions in a square strengthened by one of your real commits
+MAX_PER_RUN = 900   # GitHub only counts the first 1,000 commits in a push
 MESSAGE = "money-pixel"
 
 FONT = {
@@ -97,11 +98,12 @@ def existing_pixels():
 
 def plan(targets, calendar, made):
     """{date: commits to add}, allowing for real contributions already on that day."""
-    todo = {}
+    todo, room = {}, MAX_PER_RUN
     for day, want in sorted(targets.items()):
         count = calendar.get(day, (0, 0))[0]
-        if made[day] <= count < want:      # made > count: GitHub is still counting a push
-            todo[day] = want - count
+        if room and made[day] <= count < want:   # made > count: GitHub is still counting
+            todo[day] = min(want - count, room)
+            room -= todo[day]
     return todo
 
 
