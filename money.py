@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write MONEY on a GitHub contribution graph; it gets greener as you commit.
+"""Write MONEY on a GitHub contribution graph; each real commit
+makes one of its squares stronger.
 
   money.py                 preview: show the graph and what would be added
   money.py --commits 40    preview as if you had made 40 real commits
@@ -15,8 +16,8 @@ REPO = "shashank1242/github-money"   # commits in this repo never count as "real
 START = date(2026, 12, 23)           # real commits are counted from here
 FIRST_COLUMN = date(2026, 3, 22)     # Sunday where the first MONEY begins
 REPEAT_WEEKS = 40                    # a new MONEY begins this often
-COMMITS_PER_SHADE = 25               # real commits to turn the word one shade greener
-MAX_PER_PIXEL = 20                   # safety cap on commits in one square
+BASE = 60    # contributions in a normal square: high enough that other days look faint
+BOOST = 84   # contributions in a square strengthened by one of your real commits
 MESSAGE = "money-pixel"
 
 FONT = {
@@ -27,7 +28,7 @@ FONT = {
     "Y": ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
 }
 ROWS = [".".join(FONT[c][r] for c in "MONEY") for r in range(7)]
-# (column, row), ordered left to right: the order in which squares get greener
+# (column, row), ordered left to right: the order in which real commits strengthen squares
 PIXELS = [(c, r) for c in range(len(ROWS[0])) for r in range(7) if ROWS[r][c] == "#"]
 LEVELS = {"NONE": 0, "FIRST_QUARTILE": 1, "SECOND_QUARTILE": 2,
           "THIRD_QUARTILE": 3, "FOURTH_QUARTILE": 4}
@@ -74,16 +75,14 @@ def real_commits(today):
     return total
 
 
-def target_shades(commits, first_day, today):
-    """{date: wanted shade 1-4} for every square of the word up to today."""
-    steps = commits * len(PIXELS) // COMMITS_PER_SHADE
-    full, extra = divmod(steps, len(PIXELS))
+def target_counts(commits, first_day, today):
+    """{date: wanted contributions} for every square of the word up to today."""
     targets, start = {}, FIRST_COLUMN
     while start <= today:
         for i, (c, r) in enumerate(PIXELS):
             day = start + timedelta(weeks=c, days=r)
             if first_day <= day <= today:
-                targets[day] = min(4, 1 + full + (i < extra))
+                targets[day] = BOOST if i < commits else BASE
         start += timedelta(weeks=REPEAT_WEEKS)
     return targets
 
@@ -97,15 +96,19 @@ def existing_pixels():
 
 
 def plan(targets, calendar, made):
-    """Days needing one more commit. Adding one at a time lets GitHub's own shade steer."""
-    todo = []
+    """{date: commits to add}, allowing for real contributions already on that day."""
+    todo = {}
     for day, want in sorted(targets.items()):
-        count, shade = calendar.get(day, (0, 0))
-        if made[day] > count:
-            continue                       # GitHub hasn't counted our last push yet
-        if shade < want and made[day] < MAX_PER_PIXEL:
-            todo.append(day)
+        count = calendar.get(day, (0, 0))[0]
+        if made[day] <= count < want:      # made > count: GitHub is still counting a push
+            todo[day] = want - count
     return todo
+
+
+def estimate_shades(counts):
+    """GitHub's shades are roughly even steps up to the busiest day."""
+    top = max(counts.values()) or 1
+    return {d: -(-4 * c // top) for d, c in counts.items()}
 
 
 def draw(shades):
@@ -120,15 +123,19 @@ def draw(shades):
             print("".join(" " if s is None else ".1234"[s] for s in cells))
 
 
-def commit(days, user_id):
+def commit(todo, user_id):
     # GitHub's private noreply address: links to the profile without exposing an email.
-    email = f"{user_id}+{LOGIN}@users.noreply.github.com"
-    for day in days:
-        when = f"{day}T12:00:00+00:00"
-        env = {**os.environ, "GIT_AUTHOR_NAME": LOGIN, "GIT_AUTHOR_EMAIL": email,
-               "GIT_COMMITTER_NAME": LOGIN, "GIT_COMMITTER_EMAIL": email,
-               "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
-        run("git", "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", MESSAGE, env=env)
+    who = f"{LOGIN} <{user_id}+{LOGIN}@users.noreply.github.com>"
+    branch = run("git", "symbolic-ref", "HEAD").strip()
+    parent, stream = run("git", "rev-parse", "HEAD").strip(), []
+    for day, n in todo.items():
+        when = int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp())
+        for _ in range(n):
+            stream.append(f"commit {branch}\nauthor {who} {when} +0000\n"
+                          f"committer {who} {when} +0000\ndata {len(MESSAGE)}\n{MESSAGE}\n"
+                          + (f"from {parent}\n" if not stream else "") + "\n")
+    if stream:
+        run("git", "fast-import", "--quiet", input="".join(stream))
 
 
 def main():
@@ -141,13 +148,14 @@ def main():
     today = datetime.now(timezone.utc).date()
     calendar, user_id = fetch_calendar()
     n = real_commits(today) if a.commits is None else a.commits
-    targets = target_shades(n, min(calendar), today)
+    targets = target_counts(n, min(calendar), today)
     todo = plan(targets, calendar, existing_pixels())
-    draw({d: max(s, targets.get(d, 0)) for d, (_, s) in calendar.items()})
-    print(f"\n{n} real commits since {START}; full brightness at {3 * COMMITS_PER_SHADE}.")
+    counts = {d: max(c, targets.get(d, 0)) for d, (c, _) in calendar.items()}
+    draw(estimate_shades(counts))
+    print(f"\n{n} real commits since {START}: {min(n, len(PIXELS))} of {len(PIXELS)} squares strengthened.")
     if a.apply:
         commit(todo, user_id)
-    print(f"{len(todo)} pixel commits {'created' if a.apply else 'needed (preview only)'}.")
+    print(f"{sum(todo.values())} pixel commits {'created' if a.apply else 'needed (preview only)'}.")
 
 
 if __name__ == "__main__":
